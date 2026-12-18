@@ -1,0 +1,40 @@
+{
+  "name": "txf-stash",
+  "version": "1.0.0",
+  "command_name": "txf-stash",
+  "extension_author": "Kazuma Matsumoto",
+  "original_author": "Kazuma Matsumoto",
+  "repo_url": "https://github.com/y637F9QQ2x/txf-stash",
+  "help": "TxF-based covert data staging with atomic write, zero-artifact ghost buffer, and isolated read modes.",
+  "long_help": "Usage: txf-stash <mode> <path> [data]\n\nModes:\n  0 (stash)    - Atomic file write via TxF commit. Data is written within a\n                 KTM transaction invisible to non-enlisted minifilters, then\n                 committed atomically. Output: S <bytes_written>\n  1 (ghost)    - Zero-artifact staging buffer. Data is written to a transacted\n                 ghost file, read back through the transacted handle, then the\n                 transaction is rolled back. File never materializes on disk.\n                 Output: raw payload followed by G <bytes_roundtripped>\n  2 (retrieve) - Isolated file read via TxF. Opens an existing file within a\n                 transaction (exclusive read lock), reads contents, rolls back.\n                 Output: raw file contents followed by R <bytes_read>\n\nArguments:\n  mode  - Operation mode: 0=stash, 1=ghost, 2=retrieve (short)\n  path  - Absolute DOS path to target file (string)\n  data  - Payload data to write (required for mode 0 and 1, omit for mode 2)\n\nExamples:\n  txf-stash 0 C:\\Users\\target\\AppData\\Local\\Temp\\data.tmp <file:payload.bin>\n  txf-stash 1 C:\\Users\\target\\AppData\\Local\\Temp\\ghost.tmp <file:payload.bin>\n  txf-stash 2 C:\\Users\\target\\AppData\\Local\\Temp\\data.tmp",
+  "entrypoint": "go",
+  "depends_on": "coff-loader",
+  "init": "",
+  "files": [
+    {
+      "os": "windows",
+      "arch": "amd64",
+      "path": "txf_stash.x64.o"
+    }
+  ],
+  "arguments": [
+    {
+      "name": "mode",
+      "desc": "Operation mode: 0=stash (atomic write), 1=ghost (zero-artifact staging), 2=retrieve (isolated read)",
+      "type": "short",
+      "optional": false
+    },
+    {
+      "name": "path",
+      "desc": "Absolute DOS path to target file",
+      "type": "string",
+      "optional": false
+    },
+    {
+      "name": "data",
+      "desc": "Payload data to write (required for stash and ghost modes, omit for retrieve)",
+      "type": "file",
+      "optional": true
+    }
+  ]
+}
