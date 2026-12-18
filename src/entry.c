@@ -668,6 +668,12 @@ void go(char *args, int len)
         H_NtClose
     };
 
+    /* ---- Null-args guard: COFFLoader passes go(NULL, 0) ------------ */
+    if (!args || len < 7) {
+        BeaconPrintf(CALLBACK_ERROR, "no args");
+        g_init = 0; return;
+    }
+
     /* ---- Parse args ------------------------------------------------ */
     BeaconDataParse(&parser, args, len);
     mode = BeaconDataShort(&parser);
