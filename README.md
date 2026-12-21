@@ -116,3 +116,12 @@ Output:
 - Write I/O within a transaction is invisible to non-enlisted minifilter instances until commit.
 - Ghost mode leaves zero forensic artifact on disk after rollback.
 - Works as standard user (non-elevated) in any directory with write access.
+
+
+## Disclaimer
+
+This tool is provided for authorized red-team engagements and security research only. Unauthorized use against systems you do not own or have explicit written permission to test is prohibited. The author assumes no responsibility for misuse or damage caused by this software.
+
+## License
+
+MIT, see [LICENSE](LICENSE).
