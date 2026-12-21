@@ -4,13 +4,13 @@ TxF (Transactional NTFS) based covert data staging.
 
 ## Mechanism
 
-KTM (Kernel Transaction Manager) transactions require no special privileges -- standard users can call `NtCreateTransaction` freely. Data written via a transacted file handle is invisible to non-transacted observers because FltMgr does not propagate transacted I/O state to minifilter instances that are not enlisted in the transaction. This includes EDR minifilters such as WdFilter, which observe `IRP_MJ_WRITE` dispatch only for non-transacted I/O. `NtRollbackTransaction` eliminates all disk evidence atomically. `NtCommitTransaction` materializes all transacted writes in a single atomic operation.
+KTM (Kernel Transaction Manager) transactions require no special privileges -- standard users can call `NtCreateTransaction` freely. Data written via a transacted file handle is isolated from non-transacted readers until commit: a process that opens the file through an ordinary (non-transacted) handle does not see the uncommitted contents. This is TxF transaction isolation at the filesystem level, not evasion of file-system minifilters. A minifilter layered above NTFS still receives the normal `IRP_MJ_CREATE`, `IRP_MJ_WRITE`, and `IRP_MJ_READ` callbacks for a transacted handle regardless of whether it is enlisted in the transaction; enlistment governs only the transaction-notification callbacks and `FltGetTransactionContext`, not visibility of the base I/O. `NtRollbackTransaction` discards the transacted file atomically. `NtCommitTransaction` materializes all transacted writes in a single atomic operation.
 
 Three operational modes:
 
-**Stash (mode 0)**: Atomic file write via TxF commit. Data is written within a transaction -- non-transacted minifilter instances cannot observe the data during the write phase. After `NtCommitTransaction`, the file materializes on disk in a single atomic operation.
+**Stash (mode 0)**: Atomic file write via TxF commit. Data is written within a transaction, so non-transacted readers do not observe the file contents until commit. After `NtCommitTransaction`, the file materializes on disk in a single atomic operation. A minifilter above NTFS still sees the write I/O as it is dispatched.
 
-**Ghost (mode 1)**: Zero-artifact staging buffer. Data is written to a transacted "ghost file" that is never committed. The data is read back through the same transacted handle (output via `BeaconOutput`), then the transaction is rolled back. The file never materializes on disk. Zero forensic artifact.
+**Ghost (mode 1)**: In-transaction staging buffer. Data is written to a transacted "ghost file" that is never committed. The data is read back through the same transacted handle (output via `BeaconOutput`), then the transaction is rolled back. The file never commits, so it never appears in the directory or the MFT as a committed entry. This is not a zero-artifact operation: TxF records transaction activity in the resource-manager journal under `$Extend\$RmMetadata\$Txf` and in the volume `$LogFile`, and a minifilter can observe the write and read I/O while the transaction is live.
 
 **Retrieve (mode 2)**: Isolated file read via TxF. An existing file is opened within a transaction for reading. TxF enforces `ERROR_SHARING_VIOLATION` on concurrent non-transacted writers -- stronger than snapshot isolation, it is exclusive locking. File contents are output via `BeaconOutput`, then the transaction is rolled back.
 
@@ -27,8 +27,8 @@ Three operational modes:
 | IRP | Stash (mode 0) | Ghost (mode 1) | Retrieve (mode 2) |
 |-----|----------------|-----------------|---------------------|
 | `IRP_MJ_CREATE` | Visible from calling process | Visible from calling process | Visible from calling process |
-| `IRP_MJ_WRITE` | Not visible to non-enlisted minifilters until commit | Not visible (rolled back before commit) | None |
-| `IRP_MJ_READ` | None | Read through transacted handle (not visible to non-enlisted minifilters) | Read through transacted handle (not visible to non-enlisted minifilters) |
+| `IRP_MJ_WRITE` | Visible to minifilters; contents not committed to the file until commit | Visible to minifilters; rolled back, never committed | None |
+| `IRP_MJ_READ` | None | Read through transacted handle; visible to minifilters | Read through transacted handle; visible to minifilters |
 
 ### Kernel callbacks
 
@@ -53,8 +53,8 @@ None. No process creation, no thread creation, no handle to other processes.
 - `IRP_MJ_CREATE` for the target file is visible from the calling process context. Use paths that blend into the target environment.
 - KTM transaction creation is observable via ETW (non-TI) KTM provider. TxF is a deprecated but standard Windows component used by MSDTC, SQL Server, and application installers.
 - `ktmw32.dll` load event is visible via module-load notifications. KTM is a standard Windows component, so the load blends in. The DLL is unloaded after the operation completes.
-- Ghost mode (mode 1): file never appears in directory listing, MFT entry is rolled back, zero artifact on disk after operation completes.
-- Stash mode (mode 0): file write appears atomic. No partial write state observable by non-enlisted minifilters.
+- Ghost mode (mode 1): the file never appears in the directory listing and the MFT entry is rolled back, but this is not a zero-artifact operation: TxF journals the transaction under `$Extend\$RmMetadata\$Txf` and in `$LogFile`, and the write and read I/O is visible to minifilters while the transaction is live.
+- Stash mode (mode 0): the file materializes atomically on commit, so non-transacted readers never see a partial write. A minifilter still observes the write I/O as it is dispatched.
 - Retrieve mode (mode 2): exclusive read lock prevents file tampering by non-transacted processes during read.
 - No Sigma rules map to TxF transaction creation as a data staging technique.
 
@@ -74,7 +74,7 @@ Requires `x86_64-w64-mingw32-gcc` (MinGW-w64 cross toolchain).
 # Stash (atomic write to file via TxF commit)
 inline-execute txf_stash.x64.o 0 C:\Users\target\AppData\Local\Temp\data.tmp <binary_data>
 
-# Ghost (zero-artifact staging -- data returned via output, no disk trace)
+# Ghost (in-transaction staging -- data returned via output, file never commits)
 inline-execute txf_stash.x64.o 1 C:\Users\target\AppData\Local\Temp\ghost.tmp <binary_data>
 
 # Retrieve (isolated read of existing file)
@@ -96,7 +96,7 @@ bof_pack($bid, "sz", 2, $path);
 ```
 
 Args:
-1. `short` -- mode: 0 = stash (atomic write), 1 = ghost (zero-artifact staging), 2 = retrieve (isolated read)
+1. `short` -- mode: 0 = stash (atomic write), 1 = ghost (in-transaction staging), 2 = retrieve (isolated read)
 2. `z-string` -- file path (absolute DOS path, e.g. `C:\Users\target\AppData\Local\Temp\data.tmp`)
 3. `b-binary` -- payload data (mode 0 and 1 only)
 
@@ -113,8 +113,8 @@ Output:
 - API table and syscall entries zeroed after use to prevent memory residue scanning.
 - `ktmw32.dll` loaded via `LoadLibraryW` (stack-constructed name) and unloaded via `FreeLibrary` after operation completes.
 - File creation (`IRP_MJ_CREATE`) is unavoidable. Use paths that blend into the target environment.
-- Write I/O within a transaction is invisible to non-enlisted minifilter instances until commit.
-- Ghost mode leaves zero forensic artifact on disk after rollback.
+- Write I/O within a transaction is isolated from non-transacted readers until commit; a minifilter still sees the write I/O as it is dispatched.
+- Ghost mode leaves no committed file after rollback, but TxF still journals the transaction (`$Extend\$RmMetadata\$Txf`, `$LogFile`).
 - Works as standard user (non-elevated) in any directory with write access.
 
 
