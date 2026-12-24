@@ -1,10 +1,10 @@
 # txf-stash
 
-TxF (Transactional NTFS) based covert data staging.
+Writes or reads a file through a KTM transaction so that non-transacted readers do not see the contents until commit. Three modes: atomic write (stash), in-transaction staging with rollback (ghost), and isolated read (retrieve). Built on TxF (Transactional NTFS).
 
 ## Mechanism
 
-KTM (Kernel Transaction Manager) transactions require no special privileges -- standard users can call `NtCreateTransaction` freely. Data written via a transacted file handle is isolated from non-transacted readers until commit: a process that opens the file through an ordinary (non-transacted) handle does not see the uncommitted contents. This is TxF transaction isolation at the filesystem level, not evasion of file-system minifilters. A minifilter layered above NTFS still receives the normal `IRP_MJ_CREATE`, `IRP_MJ_WRITE`, and `IRP_MJ_READ` callbacks for a transacted handle regardless of whether it is enlisted in the transaction; enlistment governs only the transaction-notification callbacks and `FltGetTransactionContext`, not visibility of the base I/O. `NtRollbackTransaction` discards the transacted file atomically. `NtCommitTransaction` materializes all transacted writes in a single atomic operation.
+KTM (Kernel Transaction Manager) transactions require no special privileges: standard users can call `NtCreateTransaction` freely. Data written via a transacted file handle is isolated from non-transacted readers until commit: a process that opens the file through an ordinary (non-transacted) handle does not see the uncommitted contents. This is TxF transaction isolation at the filesystem level, not evasion of file-system minifilters. A minifilter layered above NTFS still receives the normal `IRP_MJ_CREATE`, `IRP_MJ_WRITE`, and `IRP_MJ_READ` callbacks for a transacted handle regardless of whether it is enlisted in the transaction; enlistment governs only the transaction-notification callbacks and `FltGetTransactionContext`, not visibility of the base I/O. `NtRollbackTransaction` discards the transacted file atomically. `NtCommitTransaction` materializes all transacted writes in a single atomic operation.
 
 Three operational modes:
 
@@ -12,7 +12,7 @@ Three operational modes:
 
 **Ghost (mode 1)**: In-transaction staging buffer. Data is written to a transacted "ghost file" that is never committed. The data is read back through the same transacted handle (output via `BeaconOutput`), then the transaction is rolled back. The file never commits, so it never appears in the directory or the MFT as a committed entry. This is not a zero-artifact operation: TxF records transaction activity in the resource-manager journal under `$Extend\$RmMetadata\$Txf` and in the volume `$LogFile`, and a minifilter can observe the write and read I/O while the transaction is live.
 
-**Retrieve (mode 2)**: Isolated file read via TxF. An existing file is opened within a transaction for reading. TxF enforces `ERROR_SHARING_VIOLATION` on concurrent non-transacted writers -- stronger than snapshot isolation, it is exclusive locking. File contents are output via `BeaconOutput`, then the transaction is rolled back.
+**Retrieve (mode 2)**: Isolated file read via TxF. An existing file is opened within a transaction for reading. TxF enforces `ERROR_SHARING_VIOLATION` on concurrent non-transacted writers (stronger than snapshot isolation; the lock is exclusive). File contents are output via `BeaconOutput`, then the transaction is rolled back.
 
 ## Telemetry
 
@@ -20,7 +20,7 @@ Three operational modes:
 
 | Event | Status |
 |-------|--------|
-| All ETW-TI events | **Zero.** `NtCreateTransaction`, `NtCommitTransaction`, `NtRollbackTransaction` are KTM operations, not memory/thread operations. No cross-process handles, no remote memory, no thread manipulation. |
+| All ETW-TI events | Zero. `NtCreateTransaction`, `NtCommitTransaction`, `NtRollbackTransaction` are KTM operations, not memory/thread operations. No cross-process handles, no remote memory, no thread manipulation. |
 
 ### Minifilter IRPs
 
@@ -45,7 +45,7 @@ None. No process creation, no thread creation, no handle to other processes.
 ### User-mode hook evasion
 
 - NT syscalls for I/O and transaction lifecycle (`NtCommitTransaction`, `NtRollbackTransaction`, `NtWriteFile`, `NtReadFile`, `NtQueryInformationFile`, `NtClose`) dispatched via Hell's Hall SSN resolution + indirect `syscall;ret` gadget + return-address spoofing.
-- Transaction creation via `ktmw32.dll!CreateTransaction` and file creation via `kernel32.dll!CreateFileTransactedW` -- resolved via DJB2 hash walk from PEB module list (zero string residue). Called as Win32 function pointers. `ktmw32.dll` loaded via stack-constructed name string and unloaded after operation.
+- Transaction creation via `ktmw32.dll!CreateTransaction` and file creation via `kernel32.dll!CreateFileTransactedW`, both resolved via DJB2 hash walk from the PEB module list (zero string residue). Called as Win32 function pointers. `ktmw32.dll` loaded via stack-constructed name string and unloaded after the operation.
 - Heap APIs (`RtlAllocateHeap`, `RtlFreeHeap`, `GetProcessHeap`) resolved via PEB walk + DJB2 hash.
 
 ### Detection surface
